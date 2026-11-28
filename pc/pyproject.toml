@@ -1,0 +1,20 @@
+[project]
+name = "facialmore"
+version = "0.1.0"
+description = "PC hub for the Facial More iPhone facial capture pipeline"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[project.optional-dependencies]
+viewer = ["PyQt5"]
+dev = ["pytest"]
+
+[project.scripts]
+facialmore = "facialmore.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["facialmore*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

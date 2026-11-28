@@ -1,0 +1,35 @@
+name: FacialMore
+options:
+  bundleIdPrefix: com.facialmore
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+targets:
+  FacialMore:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    scheme: {}
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Facial More
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UIRequiredDeviceCapabilities: [arkit, front-facing-camera]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSCameraUsageDescription: 얼굴 표정을 추적해 PC로 전송하기 위해 TrueDepth 카메라를 사용합니다.
+        NSLocalNetworkUsageDescription: 같은 네트워크의 PC로 페이셜 데이터를 전송합니다.
+        NSBonjourServices: [_facialmore._tcp]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.facialmore.capture
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        ENABLE_BITCODE: "NO"
