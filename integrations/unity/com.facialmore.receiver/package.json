@@ -1,0 +1,7 @@
+{
+  "name": "com.facialmore.receiver",
+  "version": "0.1.0",
+  "displayName": "Facial More Receiver",
+  "description": "Drives blendshapes and head/eye transforms from the Facial More hub (FMO over UDP).",
+  "unity": "2022.3"
+}

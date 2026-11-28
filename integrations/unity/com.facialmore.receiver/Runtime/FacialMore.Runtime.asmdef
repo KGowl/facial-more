@@ -1,0 +1,6 @@
+{
+  "name": "FacialMore.Runtime",
+  "rootNamespace": "FacialMore",
+  "references": [],
+  "autoReferenced": true
+}

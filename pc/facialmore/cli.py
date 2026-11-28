@@ -47,6 +47,31 @@ def cmd_monitor(a) -> None:
             print(f"saved {rec.frames} frames to {p}", flush=True)
 
 
+def cmd_hub(a) -> None:
+    from .hub import Hub
+    from .outputs import FMOSender, LiveLinkSender
+    outputs = []
+    if a.out:
+        outputs.append(FMOSender(a.out))
+    if a.livelink:
+        outputs.append(LiveLinkSender(a.livelink, a.subject))
+    c = FMPClient(a.host, a.port)
+    c.on_log = lambda s: print(f"[phone] {s}", flush=True)
+    Hub(c, outputs)
+    c.start()
+    print(f"hub: phone {a.host}:{a.port} -> " + ", ".join(
+        f"{type(o).__name__} {o.addr[0]}:{o.addr[1]}" for o in outputs), flush=True)
+    end = time.time() + a.seconds if a.seconds else None
+    try:
+        while end is None or time.time() < end:
+            time.sleep(1.0)
+            print(_status(c), flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        c.stop()
+
+
 def cmd_view(a) -> None:
     from .viewer import run
     run(a.host, a.port, screenshot=a.screenshot)
@@ -61,6 +86,12 @@ def main(argv=None) -> None:
     m.add_argument("--seconds", type=float, default=0)
     m.add_argument("--record", nargs="?", const=True, default=None, help="record to .fmrec (optional path)")
     m.set_defaults(fn=cmd_monitor)
+    hb = sub.add_parser("hub", help="forward the stream to Blender/Unity (FMO) and Unreal (Live Link)")
+    hb.add_argument("--out", default="127.0.0.1", help="FMO target host[:port] (Blender/Unity), '' to disable")
+    hb.add_argument("--livelink", default="", help="Unreal Live Link target host[:port], e.g. 127.0.0.1")
+    hb.add_argument("--subject", default="FacialMore", help="Live Link subject name")
+    hb.add_argument("--seconds", type=float, default=0)
+    hb.set_defaults(fn=cmd_hub)
     v = sub.add_parser("view", help="open the live viewer")
     v.add_argument("--screenshot", help="save a screenshot after 2 s and exit (for testing)")
     v.set_defaults(fn=cmd_view)

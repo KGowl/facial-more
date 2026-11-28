@@ -18,6 +18,20 @@ python -m facialmore.fake_phone --replay recordings/xxx.fmrec
 python -m pytest                                # 테스트
 ```
 
+## 엔진 연결
+
+Hub가 아이폰 스트림을 받아 엔진으로 다시 보낸다 (`protocol/FMO.md`).
+
+```
+cd pc
+python -m facialmore --host <아이폰 IP> hub                       # Blender/Unity로 (UDP 39550)
+python -m facialmore --host <아이폰 IP> hub --livelink 127.0.0.1  # Unreal Live Link에도 함께 송출 (UDP 11111)
+```
+
+- **Blender** (4.3 / 4.5 / 5.3에서 테스트): 환경설정 → 애드온 → 디스크에서 설치로 `integrations/blender/facialmore_blender.py`를 설치. 3D 뷰포트 사이드바(N) → Facial More에서 얼굴 메시를 지정하고 Start. 셰이프키는 이름으로 매칭된다(`jawOpen`, `JawOpen`, `jaw_open`, `eyeBlink_L` 모두 인식). Record Keyframes를 켜면 현재 프레임부터 키프레임을 기록한다.
+- **Unity** (2022.3 이상): Package Manager → Add package from disk로 `integrations/unity/com.facialmore.receiver/package.json`을 추가하고, 캐릭터에 `FacialMoreReceiver` 컴포넌트를 붙여 SkinnedMeshRenderer를 지정한다.
+- **Unreal**: Live Link 창에 `FacialMore` 서브젝트가 Live Link Face(ARKit) 소스로 나타난다. 표준 52개 커브와 머리/눈 회전만 전달된다. Unreal이 설치되지 않은 환경에서 작성되어 실제 엔진 연결은 아직 확인하지 못했다.
+
 ## 아이폰 앱 설치 (Mac 없이)
 
 1. GitHub Actions의 **iOS build** 워크플로 실행 결과에서 `FacialMore-ipa` 아티팩트를 내려받아 압축을 푼다.
