@@ -9,7 +9,7 @@ from collections import deque
 from typing import Callable, Optional
 
 from . import protocol as P
-from .protocol import Frame, FaceFrame, MsgType, Topology
+from .protocol import Frame, FaceFrame, ImageFrame, MsgType, Topology
 
 
 class Stats:
@@ -67,6 +67,7 @@ class FMPClient:
     def __init__(self, host: str = "127.0.0.1", port: int = P.DEFAULT_PORT, reconnect: bool = True) -> None:
         self.host, self.port, self.reconnect = host, port, reconnect
         self.on_face: Optional[Callable[[FaceFrame], None]] = None
+        self.on_image: Optional[Callable[[ImageFrame], None]] = None
         self.on_frame: Optional[Callable[[Frame, float], None]] = None  # raw, every message (for recording)
         self.on_log: Optional[Callable[[str], None]] = None
         self.on_connect: Optional[Callable[[bool], None]] = None
@@ -197,6 +198,9 @@ class FMPClient:
             self.stats.add(fr.seq, now, lat)
             if self.on_face:
                 self.on_face(face)
+        elif t == MsgType.IMAGE:
+            if self.on_image:
+                self.on_image(P.decode_image(fr.payload, fr.seq, fr.timestamp))
         elif t == MsgType.PONG:
             (t0,) = P.PING.unpack(fr.payload[:8])
             rtt = now - t0

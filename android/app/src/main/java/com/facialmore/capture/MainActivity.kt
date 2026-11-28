@@ -65,6 +65,7 @@ class MainActivity : AppCompatActivity() {
         server.preamble = { listOf(tracker.hello()) }
         server.onClientCount = { n -> runOnUiThread { clients = n; refreshStatus() } }
         server.onConfig = { config ->
+            if (config.has("image")) tracker.imageEnabled = config.optBoolean("image", true)
             if (config.has("mesh")) {
                 val mesh = config.optBoolean("mesh", true)
                 runOnUiThread { meshBox.isChecked = mesh }

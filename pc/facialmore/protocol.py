@@ -23,6 +23,7 @@ class MsgType(IntEnum):
     VIDEO = 5
     DEPTH = 6
     LOG = 7
+    IMAGE = 8
     CONFIG = 16
     PING = 17
     PONG = 18
@@ -167,6 +168,50 @@ def decode_topology(payload: bytes) -> Topology:
     uv = np.frombuffer(payload, dtype="<f4", count=nv * 2, offset=off).reshape(nv, 2).copy()
     idx = np.frombuffer(payload, dtype="<u2", count=ni, offset=off + nv * 8).reshape(-1, 3).copy()
     return Topology(uv, idx)
+
+
+# ---------------------------------------------------------------- IMAGE
+
+IMAGE_HEAD = struct.Struct("<BBHHBB4f")
+IMAGE_JPEG = 1
+IMAGE_KIND_MOUTH = 1
+
+
+@dataclass
+class ImageFrame:
+    kind: int
+    width: int
+    height: int
+    roi: np.ndarray      # (4,) centre x, centre y, size (normalized by image width), roll in radians
+    points: np.ndarray   # (N,2) crop-normalized
+    data: bytes          # encoded image
+    codec: int = IMAGE_JPEG
+    seq: int = 0
+    timestamp: float = 0.0
+
+    def decode_bgr(self) -> np.ndarray:
+        import cv2
+        img = cv2.imdecode(np.frombuffer(self.data, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            raise ProtocolError("cannot decode image")
+        return img
+
+
+def encode_image(f: ImageFrame) -> bytes:
+    pts = np.asarray(f.points, dtype="<f4").reshape(-1, 2)
+    roi = [float(v) for v in f.roi]
+    return IMAGE_HEAD.pack(f.codec, f.kind, f.width, f.height, len(pts), 0, *roi) + pts.tobytes() + f.data
+
+
+def decode_image(payload: bytes, seq: int = 0, timestamp: float = 0.0) -> ImageFrame:
+    if len(payload) < IMAGE_HEAD.size:
+        raise ProtocolError("IMAGE payload too short")
+    codec, kind, w, h, n, _pad, *roi = IMAGE_HEAD.unpack_from(payload, 0)
+    off = IMAGE_HEAD.size
+    if len(payload) < off + n * 8:
+        raise ProtocolError("IMAGE payload too short for its points")
+    pts = np.frombuffer(payload, "<f4", n * 2, off).reshape(n, 2).copy()
+    return ImageFrame(kind, w, h, np.array(roi, np.float32), pts, payload[off + n * 8:], codec, seq, timestamp)
 
 
 # ---------------------------------------------------------------- small messages

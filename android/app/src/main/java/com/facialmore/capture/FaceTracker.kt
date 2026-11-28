@@ -2,22 +2,29 @@ package com.facialmore.capture
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.os.Build
 import android.os.SystemClock
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import com.google.mediapipe.framework.image.BitmapExtractor
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
-import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.tan
 
 /**
@@ -28,6 +35,10 @@ class FaceTracker(private val context: Context, private val server: StreamServer
     @Volatile
     var meshEnabled = true
 
+    /** Send a crop around the mouth with every frame (for PC-side tongue tracking). */
+    @Volatile
+    var imageEnabled = true
+
     @Volatile
     var onStats: (Double, Boolean) -> Unit = { _, _ -> }
 
@@ -35,9 +46,6 @@ class FaceTracker(private val context: Context, private val server: StreamServer
     private var failed = false
     private var lastTimestampMs = 0L
     private var analyzeErrorLogged = false
-
-    @Volatile
-    private var rotationDegrees = 0
 
     @Volatile
     private var names: List<String> = emptyList()
@@ -113,12 +121,17 @@ class FaceTracker(private val context: Context, private val server: StreamServer
                 packed.rewind()
                 bitmap.copyPixelsFromBuffer(packed)
             }
-            rotationDegrees = image.imageInfo.rotationDegrees
+            // Rotate to upright here so landmarks, crops and the pose all share one image space.
+            val rotation = image.imageInfo.rotationDegrees
+            val upright = if (rotation == 0) bitmap else {
+                val m = Matrix()
+                m.postRotate(rotation.toFloat())
+                Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)
+            }
             var ts = SystemClock.elapsedRealtime()
             if (ts <= lastTimestampMs) ts = lastTimestampMs + 1
             lastTimestampMs = ts
-            val options = ImageProcessingOptions.builder().setRotationDegrees(rotationDegrees).build()
-            lm.detectAsync(BitmapImageBuilder(bitmap).build(), options, ts)
+            lm.detectAsync(BitmapImageBuilder(upright).build(), ts)
         } catch (e: Exception) {
             if (!analyzeErrorLogged) {
                 analyzeErrorLogged = true
@@ -175,10 +188,7 @@ class FaceTracker(private val context: Context, private val server: StreamServer
             // Landmarks are normalized image coordinates. Put them back into the camera space
             // MediaPipe's own geometry uses (63 degree vertical field of view), then into the
             // face-local frame with the inverse head pose. The result is approximate, in metres.
-            val upright = rotationDegrees % 180 == 0
-            val w = if (upright) input.width else input.height
-            val h = if (upright) input.height else input.width
-            val aspect = w.toFloat() / h.toFloat()
+            val aspect = input.width.toFloat() / input.height.toFloat()
             val depth = -tz
             val ky = FOV_SCALE * depth
             val kx = ky * aspect
@@ -193,7 +203,85 @@ class FaceTracker(private val context: Context, private val server: StreamServer
                 vertices[i * 3 + 2] = (head[8] * dx + head[9] * dy + head[10] * dz) * CM
             }
         }
+        if (imageEnabled) {
+            try {
+                sendMouthCrop(input, landmarks, t)
+            } catch (e: Exception) {
+                if (!cropErrorLogged) {
+                    cropErrorLogged = true
+                    appLog("mouth crop failed: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }
         send(true, head, blend, vertices, t)
+    }
+
+    private var cropErrorLogged = false
+    private val cropPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    /**
+     * Square crop around the mouth, rotated so the mouth corners are level, sent as a JPEG.
+     * It reaches below the lips because that is where a stuck-out tongue goes.
+     */
+    private fun sendMouthCrop(
+        input: MPImage,
+        landmarks: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>,
+        timestamp: Double,
+    ) {
+        if (landmarks.size <= 291) return
+        val src = BitmapExtractor.extract(input)
+        val w = src.width.toFloat()
+        val h = src.height.toFloat()
+        var ax = landmarks[61].x() * w
+        var ay = landmarks[61].y() * h
+        var bx = landmarks[291].x() * w
+        var by = landmarks[291].y() * h
+        if (ax > bx) {
+            val sx = ax; ax = bx; bx = sx
+            val sy = ay; ay = by; by = sy
+        }
+        val mouthWidth = hypot(bx - ax, by - ay)
+        val faceHeight = hypot(
+            (landmarks[152].x() - landmarks[10].x()) * w,
+            (landmarks[152].y() - landmarks[10].y()) * h,
+        )
+        val size = max(2.2f * mouthWidth, 0.5f * faceHeight)
+        if (size < 8f) return
+        val roll = atan2(by - ay, bx - ax)
+        // centre between the corners, pushed "down" (along the rotated face axis) by 15 %
+        val cx = (ax + bx) / 2f - kotlin.math.sin(roll) * 0.15f * size
+        val cy = (ay + by) / 2f + kotlin.math.cos(roll) * 0.15f * size
+
+        val m = Matrix()
+        m.postTranslate(-cx, -cy)
+        m.postRotate(Math.toDegrees(-roll.toDouble()).toFloat())
+        m.postScale(CROP / size, CROP / size)
+        m.postTranslate(CROP / 2f, CROP / 2f)
+
+        val crop = Bitmap.createBitmap(CROP, CROP, Bitmap.Config.ARGB_8888)
+        Canvas(crop).drawBitmap(src, m, cropPaint)
+        val jpeg = ByteArrayOutputStream(8192)
+        crop.compress(Bitmap.CompressFormat.JPEG, 85, jpeg)
+        crop.recycle()
+
+        val pts = FloatArray(INNER_LIPS.size * 2)
+        for (i in INNER_LIPS.indices) {
+            pts[i * 2] = landmarks[INNER_LIPS[i]].x() * w
+            pts[i * 2 + 1] = landmarks[INNER_LIPS[i]].y() * h
+        }
+        m.mapPoints(pts)
+
+        val b = ByteBuffer.allocate(8 + 16 + pts.size * 4 + jpeg.size()).order(ByteOrder.LITTLE_ENDIAN)
+        b.put(1.toByte())                      // codec: JPEG
+        b.put(1.toByte())                      // kind: mouth
+        b.putShort(CROP.toShort())
+        b.putShort(CROP.toShort())
+        b.put(INNER_LIPS.size.toByte())
+        b.put(0.toByte())
+        b.putFloat(cx / w); b.putFloat(cy / w); b.putFloat(size / w); b.putFloat(roll)
+        for (v in pts) b.putFloat(v / CROP)
+        b.put(jpeg.toByteArray())
+        server.broadcast(Fmp.frame(Fmp.IMAGE, b.array(), seq, timestamp), true)
     }
 
     private fun send(tracked: Boolean, head: FloatArray, blend: FloatArray, vertices: FloatArray, timestamp: Double) {
@@ -229,6 +317,8 @@ class FaceTracker(private val context: Context, private val server: StreamServer
 
     companion object {
         const val LANDMARKS = 478
+        const val CROP = 96
+        val INNER_LIPS = intArrayOf(78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95)
         const val CM = 0.01f
         val FOV_SCALE = (2.0 * tan(Math.toRadians(63.0 / 2.0))).toFloat()
         val IDENTITY = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)

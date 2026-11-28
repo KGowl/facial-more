@@ -33,6 +33,7 @@
 | 5 | VIDEO | `u8 codec(1=H.264 AnnexB), u8 keyframe, u16 width, u16 height, bytes` (M3) |
 | 6 | DEPTH | `u16 width, u16 height, u8 format(1=u16 mm + zlib), u8[3] pad, f32 fx,fy,cx,cy, bytes` (M3) |
 | 7 | LOG | UTF-8 텍스트. 앱 로그를 PC로 전달. |
+| 8 | IMAGE | 얼굴 일부를 잘라낸 영상. 아래 참조. 같은 프레임의 FACE와 timestamp가 같고 FACE보다 먼저 온다. |
 | 18 | PONG | PING payload를 그대로 반환. 헤더 timestamp = 아이폰 시계. |
 
 ### PC → 아이폰
@@ -54,6 +55,23 @@
 | f32[16] | camera — 카메라의 월드 변환 |
 | f32[blendCount] | blend — 0..1 |
 | f32[vertexCount*3] | vertices — 얼굴 로컬 (x,y,z) |
+
+### IMAGE payload
+PC 쪽 솔버가 블렌드셰이프로 표현되지 않는 채널(혀 등)을 영상에서 추정하는 데 쓴다.
+
+| 타입 | 필드 |
+|---|---|
+| u8 | codec (1 = JPEG) |
+| u8 | kind (1 = 입 주변) |
+| u16 | width |
+| u16 | height |
+| u8 | pointCount |
+| u8 | pad |
+| f32[4] | roi — 원본(바로 선) 영상에서의 중심 x, 중심 y, 한 변 길이(모두 영상 너비 기준 정규화), 회전(rad) |
+| f32[pointCount*2] | points — 잘라낸 영상 안에서의 정규화 좌표 (입 안쪽 윤곽) |
+| bytes | 인코딩된 영상 |
+
+입 주변 영상은 양 입꼬리가 수평이 되도록 회전해 잘라낸다.
 
 ## 시계 동기
 PC가 PING(t0)을 보내고 PONG을 t1에 받으면 `offset = pong.timestamp - (t0+t1)/2`.

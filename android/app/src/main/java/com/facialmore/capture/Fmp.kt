@@ -15,6 +15,7 @@ object Fmp {
     const val TOPOLOGY = 2
     const val FACE = 3
     const val LOG = 7
+    const val IMAGE = 8
     const val CONFIG = 16
     const val PING = 17
     const val PONG = 18
