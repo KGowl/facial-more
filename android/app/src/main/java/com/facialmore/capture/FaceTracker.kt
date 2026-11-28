@@ -103,24 +103,7 @@ class FaceTracker(private val context: Context, private val server: StreamServer
     override fun analyze(image: ImageProxy) {
         try {
             val lm = ensureLandmarker() ?: return
-            val bitmap = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
-            val plane = image.planes[0]
-            val rowBytes = image.width * 4
-            if (plane.rowStride == rowBytes) {
-                bitmap.copyPixelsFromBuffer(plane.buffer)
-            } else {
-                // rows are padded: copy them one by one
-                val src = plane.buffer
-                val packed = ByteBuffer.allocate(rowBytes * image.height)
-                val row = ByteArray(rowBytes)
-                for (y in 0 until image.height) {
-                    src.position(y * plane.rowStride)
-                    src.get(row, 0, rowBytes)
-                    packed.put(row)
-                }
-                packed.rewind()
-                bitmap.copyPixelsFromBuffer(packed)
-            }
+            val bitmap = yuvToBitmap(image)
             // Rotate to upright here so landmarks, crops and the pose all share one image space.
             val rotation = image.imageInfo.rotationDegrees
             val upright = if (rotation == 0) bitmap else {
@@ -140,6 +123,62 @@ class FaceTracker(private val context: Context, private val server: StreamServer
         } finally {
             image.close()
         }
+    }
+
+    private var yBytes = ByteArray(0)
+    private var uBytes = ByteArray(0)
+    private var vBytes = ByteArray(0)
+    private var argb = IntArray(0)
+
+    private fun readPlane(buffer: ByteBuffer, into: ByteArray): ByteArray {
+        val n = buffer.remaining()
+        val out = if (into.size >= n) into else ByteArray(n)
+        buffer.get(out, 0, n)
+        return out
+    }
+
+    /**
+     * YUV_420_888 -> ARGB, honouring each plane's row and pixel stride.
+     * CameraX's built-in RGBA output gave correct brightness but striped, wrong colours on the
+     * Galaxy S23 front camera, so the conversion is done here.
+     */
+    private fun yuvToBitmap(image: ImageProxy): Bitmap {
+        val w = image.width
+        val h = image.height
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+        yBytes = readPlane(yPlane.buffer, yBytes)
+        uBytes = readPlane(uPlane.buffer, uBytes)
+        vBytes = readPlane(vPlane.buffer, vBytes)
+        if (argb.size != w * h) argb = IntArray(w * h)
+        val y = yBytes
+        val u = uBytes
+        val v = vBytes
+        val out = argb
+        val yRow = yPlane.rowStride
+        val yPix = yPlane.pixelStride
+        val cRow = uPlane.rowStride
+        val cPix = uPlane.pixelStride
+        var o = 0
+        for (j in 0 until h) {
+            val yOff = j * yRow
+            val cOff = (j shr 1) * cRow
+            for (i in 0 until w) {
+                val lum = y[yOff + i * yPix].toInt() and 0xFF
+                val ci = cOff + (i shr 1) * cPix
+                val cb = (u[ci].toInt() and 0xFF) - 128
+                val cr = (v[ci].toInt() and 0xFF) - 128
+                var r = lum + ((359 * cr) shr 8)
+                var g = lum - ((88 * cb + 183 * cr) shr 8)
+                var b = lum + ((454 * cb) shr 8)
+                if (r < 0) r = 0 else if (r > 255) r = 255
+                if (g < 0) g = 0 else if (g > 255) g = 255
+                if (b < 0) b = 0 else if (b > 255) b = 255
+                out[o++] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun onResult(result: FaceLandmarkerResult, input: MPImage) {

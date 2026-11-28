@@ -4,6 +4,7 @@ __pycache__/
 *.egg-info/
 .venv/
 recordings/
+pc/last_host.txt
 pc/data/
 pc/models/
 *.fmrec
