@@ -32,6 +32,16 @@ python -m facialmore --host <아이폰 IP> hub --livelink 127.0.0.1  # Unreal Li
 - **Unity** (2022.3 이상): Package Manager → Add package from disk로 `integrations/unity/com.facialmore.receiver/package.json`을 추가하고, 캐릭터에 `FacialMoreReceiver` 컴포넌트를 붙여 SkinnedMeshRenderer를 지정한다.
 - **Unreal**: Live Link 창에 `FacialMore` 서브젝트가 Live Link Face(ARKit) 소스로 나타난다. 표준 52개 커브와 머리/눈 회전만 전달된다. Unreal이 설치되지 않은 환경에서 작성되어 실제 엔진 연결은 아직 확인하지 못했다.
 
+## 안드로이드 앱 설치 (케이블 없이)
+
+`android/`의 앱은 MediaPipe Face Landmarker로 전면 카메라 영상을 추적해 블렌드셰이프 52개, 랜드마크 478개, 머리 자세를 같은 프로토콜로 보낸다. 깊이 센서를 쓰지 않으므로 랜드마크의 3D 위치는 근삿값이다.
+
+1. 폰 브라우저에서 https://github.com/KGowl/facial-more/releases/tag/android-latest 를 열어 `FacialMore.apk`를 받는다.
+2. 받은 파일을 열어 설치한다(처음에는 브라우저의 "출처를 알 수 없는 앱 설치"를 허용해야 한다).
+3. 앱을 실행해 카메라 권한을 허용하고, 화면에 표시된 IP로 PC에서 접속한다: `python -m facialmore --host <폰 IP> view`
+
+`android/`를 수정해 푸시하면 GitHub Actions가 새 APK를 같은 주소에 다시 올린다.
+
 ## 아이폰 앱 설치 (Mac 없이)
 
 1. GitHub Actions의 **iOS build** 워크플로 실행 결과에서 `FacialMore-ipa` 아티팩트를 내려받아 압축을 푼다.
