@@ -6,6 +6,12 @@ __pycache__/
 recordings/
 *.fmrec
 *.ipa
+*.apk
+*.jks
+keystore.properties
+android/app/src/main/assets/face_landmarker.task
+.gradle/
+dist/
 build/
 DerivedData/
 *.xcodeproj/

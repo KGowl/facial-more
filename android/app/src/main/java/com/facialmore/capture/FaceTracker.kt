@@ -1,0 +1,236 @@
+package com.facialmore.capture
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.SystemClock
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.framework.image.MPImage
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
+import org.json.JSONArray
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.tan
+
+/**
+ * Runs MediaPipe Face Landmarker on camera frames and sends each result as an FMP FACE message:
+ * 52 blendshape scores, 478 landmarks (as approximate metric face-local vertices) and the head pose.
+ */
+class FaceTracker(private val context: Context, private val server: StreamServer) : ImageAnalysis.Analyzer {
+    @Volatile
+    var meshEnabled = true
+
+    @Volatile
+    var onStats: (Double, Boolean) -> Unit = { _, _ -> }
+
+    private var landmarker: FaceLandmarker? = null
+    private var failed = false
+    private var lastTimestampMs = 0L
+    private var analyzeErrorLogged = false
+
+    @Volatile
+    private var rotationDegrees = 0
+
+    @Volatile
+    private var names: List<String> = emptyList()
+
+    private var seq = 0
+    private var statsStart = 0.0
+    private var statsFrames = 0
+
+    fun hello(): ByteArray {
+        val info = JSONObject()
+        info.put("device", Build.MODEL)
+        info.put("platform", "android")
+        info.put("os", Build.VERSION.RELEASE)
+        info.put("tracker", "mediapipe-face-landmarker")
+        info.put("blendshape_names", JSONArray(names))
+        info.put("vertex_count", LANDMARKS)
+        return Fmp.frame(Fmp.HELLO, info.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun create(delegate: Delegate): FaceLandmarker {
+        val base = BaseOptions.builder()
+            .setModelAssetPath("face_landmarker.task")
+            .setDelegate(delegate)
+            .build()
+        val options = FaceLandmarker.FaceLandmarkerOptions.builder()
+            .setBaseOptions(base)
+            .setRunningMode(RunningMode.LIVE_STREAM)
+            .setNumFaces(1)
+            .setOutputFaceBlendshapes(true)
+            .setOutputFacialTransformationMatrixes(true)
+            .setResultListener { result: FaceLandmarkerResult, input: MPImage -> onResult(result, input) }
+            .setErrorListener { e: RuntimeException -> appLog("mediapipe error: ${e.message}") }
+            .build()
+        return FaceLandmarker.createFromOptions(context, options)
+    }
+
+    /** Created on the analyzer thread: the GPU delegate must be used from the thread that created it. */
+    private fun ensureLandmarker(): FaceLandmarker? {
+        landmarker?.let { return it }
+        if (failed) return null
+        for (delegate in listOf(Delegate.GPU, Delegate.CPU)) {
+            try {
+                val lm = create(delegate)
+                landmarker = lm
+                appLog("face landmarker ready (${delegate.name})")
+                return lm
+            } catch (e: Exception) {
+                appLog("face landmarker init failed on ${delegate.name}: ${e.message}")
+            }
+        }
+        failed = true
+        return null
+    }
+
+    override fun analyze(image: ImageProxy) {
+        try {
+            val lm = ensureLandmarker() ?: return
+            val bitmap = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
+            val plane = image.planes[0]
+            val rowBytes = image.width * 4
+            if (plane.rowStride == rowBytes) {
+                bitmap.copyPixelsFromBuffer(plane.buffer)
+            } else {
+                // rows are padded: copy them one by one
+                val src = plane.buffer
+                val packed = ByteBuffer.allocate(rowBytes * image.height)
+                val row = ByteArray(rowBytes)
+                for (y in 0 until image.height) {
+                    src.position(y * plane.rowStride)
+                    src.get(row, 0, rowBytes)
+                    packed.put(row)
+                }
+                packed.rewind()
+                bitmap.copyPixelsFromBuffer(packed)
+            }
+            rotationDegrees = image.imageInfo.rotationDegrees
+            var ts = SystemClock.elapsedRealtime()
+            if (ts <= lastTimestampMs) ts = lastTimestampMs + 1
+            lastTimestampMs = ts
+            val options = ImageProcessingOptions.builder().setRotationDegrees(rotationDegrees).build()
+            lm.detectAsync(BitmapImageBuilder(bitmap).build(), options, ts)
+        } catch (e: Exception) {
+            if (!analyzeErrorLogged) {
+                analyzeErrorLogged = true
+                appLog("analyze failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
+        } finally {
+            image.close()
+        }
+    }
+
+    private fun onResult(result: FaceLandmarkerResult, input: MPImage) {
+        // The timestamp given to detectAsync is the capture time on the app clock.
+        val t = result.timestampMs() / 1000.0
+        val faces = result.faceLandmarks()
+        val tracked = faces.isNotEmpty()
+        reportStats(t, tracked)
+        if (!tracked) {
+            send(false, IDENTITY, FloatArray(0), FloatArray(0), t)
+            return
+        }
+        val landmarks = faces[0]
+
+        var blend = FloatArray(0)
+        val blendshapes = result.faceBlendshapes()
+        if (blendshapes.isPresent && blendshapes.get().isNotEmpty()) {
+            val categories = blendshapes.get()[0]
+            if (names.size != categories.size) {
+                names = categories.map { it.categoryName() }
+                server.broadcast(hello(), false)
+                appLog("blendshapes: ${names.size}, landmarks: ${landmarks.size}")
+            }
+            blend = FloatArray(categories.size) { categories[it].score() }
+        }
+
+        // Head pose: canonical face -> camera, column-major, centimetres.
+        var pose: FloatArray? = null
+        val matrices = result.facialTransformationMatrixes()
+        if (matrices.isPresent && matrices.get().isNotEmpty() && matrices.get()[0].size == 16) {
+            pose = matrices.get()[0]
+        }
+
+        val head = IDENTITY.copyOf()
+        var tx = 0f
+        var ty = 0f
+        var tz = -40f
+        if (pose != null) {
+            System.arraycopy(pose, 0, head, 0, 16)
+            tx = pose[12]; ty = pose[13]; tz = pose[14]
+            head[12] = tx * CM; head[13] = ty * CM; head[14] = tz * CM
+        }
+
+        var vertices = FloatArray(0)
+        if (meshEnabled) {
+            // Landmarks are normalized image coordinates. Put them back into the camera space
+            // MediaPipe's own geometry uses (63 degree vertical field of view), then into the
+            // face-local frame with the inverse head pose. The result is approximate, in metres.
+            val upright = rotationDegrees % 180 == 0
+            val w = if (upright) input.width else input.height
+            val h = if (upright) input.height else input.width
+            val aspect = w.toFloat() / h.toFloat()
+            val depth = -tz
+            val ky = FOV_SCALE * depth
+            val kx = ky * aspect
+            vertices = FloatArray(landmarks.size * 3)
+            for (i in landmarks.indices) {
+                val p = landmarks[i]
+                val dx = (p.x() - 0.5f) * kx - tx
+                val dy = -(p.y() - 0.5f) * ky - ty
+                val dz = (-depth - p.z() * kx) - tz
+                vertices[i * 3] = (head[0] * dx + head[1] * dy + head[2] * dz) * CM
+                vertices[i * 3 + 1] = (head[4] * dx + head[5] * dy + head[6] * dz) * CM
+                vertices[i * 3 + 2] = (head[8] * dx + head[9] * dy + head[10] * dz) * CM
+            }
+        }
+        send(true, head, blend, vertices, t)
+    }
+
+    private fun send(tracked: Boolean, head: FloatArray, blend: FloatArray, vertices: FloatArray, timestamp: Double) {
+        val b = ByteBuffer.allocate(4 + 4 * (67 + blend.size + vertices.size)).order(ByteOrder.LITTLE_ENDIAN)
+        b.put((if (tracked) 1 else 0).toByte())
+        b.put(blend.size.toByte())
+        b.putShort((vertices.size / 3).toShort())
+        for (v in head) b.putFloat(v)
+        for (v in IDENTITY) b.putFloat(v)   // left eye: not provided by this tracker
+        for (v in IDENTITY) b.putFloat(v)   // right eye
+        repeat(3) { b.putFloat(0f) }        // lookAt
+        for (v in IDENTITY) b.putFloat(v)   // camera: the head pose is already camera-relative
+        for (v in blend) b.putFloat(v)
+        for (v in vertices) b.putFloat(v)
+        server.broadcast(Fmp.frame(Fmp.FACE, b.array(), seq, timestamp), true)
+        seq++
+    }
+
+    private fun reportStats(t: Double, tracked: Boolean) {
+        statsFrames++
+        if (statsStart == 0.0) {
+            statsStart = t
+            statsFrames = 0
+            return
+        }
+        val span = t - statsStart
+        if (span >= 0.5) {
+            onStats(statsFrames / span, tracked)
+            statsStart = t
+            statsFrames = 0
+        }
+    }
+
+    companion object {
+        const val LANDMARKS = 478
+        const val CM = 0.01f
+        val FOV_SCALE = (2.0 * tan(Math.toRadians(63.0 / 2.0))).toFloat()
+        val IDENTITY = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
+    }
+}
