@@ -32,6 +32,19 @@ python -m facialmore --host <아이폰 IP> hub --livelink 127.0.0.1  # Unreal Li
 - **Unity** (2022.3 이상): Package Manager → Add package from disk로 `integrations/unity/com.facialmore.receiver/package.json`을 추가하고, 캐릭터에 `FacialMoreReceiver` 컴포넌트를 붙여 SkinnedMeshRenderer를 지정한다.
 - **Unreal**: Live Link 창에 `FacialMore` 서브젝트가 Live Link Face(ARKit) 소스로 나타난다. 표준 52개 커브와 머리/눈 회전만 전달된다. Unreal이 설치되지 않은 환경에서 작성되어 실제 엔진 연결은 아직 확인하지 못했다.
 
+## 혀 추적
+
+MediaPipe와 ARKit의 52개로는 혀의 방향을 알 수 없어서, 앱이 보내는 입 주변 영상으로 작은 신경망을 본인 얼굴에 맞춰 학습한다. 채널 `tongueOut`, `tongueLeft`, `tongueRight`, `tongueUp`, `tongueDown`이 Hub 출력에 추가된다. 입 밖으로 보이는 혀만 추정할 수 있다.
+
+```
+cd pc
+python -m facialmore --host <폰 IP> tongue-capture   # 화면 안내에 따라 약 1분 15초 촬영 (스페이스바로 시작)
+python -m facialmore tongue-train                    # 학습, 검증 정확도 출력
+python -m facialmore --host <폰 IP> hub              # 모델이 있으면 자동으로 사용
+```
+
+촬영을 여러 번 하면 모두 합쳐서 학습한다. 조명이나 폰 위치가 달라지면 그 환경에서 한 번 더 촬영해 다시 학습하는 것이 좋다. 데이터(`pc/data/`)와 모델(`pc/models/`)은 git에 올라가지 않는다.
+
 ## 안드로이드 앱 설치 (케이블 없이)
 
 `android/`의 앱은 MediaPipe Face Landmarker로 전면 카메라 영상을 추적해 블렌드셰이프 52개, 랜드마크 478개, 머리 자세를 같은 프로토콜로 보낸다. 깊이 센서를 쓰지 않으므로 랜드마크의 3D 위치는 근삿값이다.

@@ -91,6 +91,29 @@ class SyntheticFace:
                          np.eye(4, dtype=np.float32), blend, v)
 
 
+TONGUE_CYCLE = [(0, 0, 0), (0, 0, 0), (1, 0, 0), (1, -1, 0), (1, 1, 0), (1, 0, 1), (1, 0, -1)]
+
+
+def tongue_state(t: float) -> tuple[float, float, float]:
+    """Synthetic ground truth: (out, x, y), one state per second."""
+    return TONGUE_CYCLE[int(t) % len(TONGUE_CYCLE)]
+
+
+def synthetic_mouth(state, jaw: float = 0.3, rng=None) -> np.ndarray:
+    """96x96 BGR cartoon of a mouth with an optional tongue; enough to exercise the tongue pipeline."""
+    import cv2
+    rng = rng or np.random.default_rng()
+    out, x, y = state
+    img = np.full((96, 96, 3), (150, 170, 215), np.uint8)
+    img = np.clip(img.astype(np.int16) + rng.integers(-18, 19), 0, 255).astype(np.uint8)
+    cx, cy = 48 + int(rng.integers(-3, 4)), 40 + int(rng.integers(-3, 4))
+    cv2.ellipse(img, (cx, cy), (26, 9 + int(10 * jaw)), 0, 0, 360, (90, 90, 190), -1)
+    cv2.ellipse(img, (cx, cy), (20, 3 + int(9 * jaw)), 0, 0, 360, (30, 20, 40), -1)
+    if out > 0.5:
+        cv2.ellipse(img, (cx + int(16 * x), cy + 12 - int(14 * y)), (10, 13), 0, 0, 360, (120, 110, 235), -1)
+    return cv2.GaussianBlur(img, (3, 3), 0)
+
+
 class _Conn:
     def __init__(self, sock: socket.socket) -> None:
         self.sock = sock
@@ -133,8 +156,10 @@ class _Conn:
 
 class FakePhone:
     def __init__(self, host: str = "127.0.0.1", port: int = P.DEFAULT_PORT, fps: float = 60.0,
-                 replay: str | None = None) -> None:
+                 replay: str | None = None, images: bool = False) -> None:
         self.fps = fps
+        self.images = images
+        self._rng = np.random.default_rng(3)
         self.face = SyntheticFace()
         self.replay = list(read_recording(replay)) if replay else None
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -220,6 +245,14 @@ class FakePhone:
                     cache[mesh] = P.encode_frame(MsgType.FACE, P.encode_face(self.face.frame(t, mesh)), seq, ts)
                 return cache[mesh]
 
+            if self.images:
+                import cv2
+                frame = self.face.frame(t, False)
+                img = synthetic_mouth(tongue_state(t), float(frame.blend[self.face.idx["jawOpen"]]), self._rng)
+                jpeg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+                im = P.ImageFrame(P.IMAGE_KIND_MOUTH, 96, 96, np.array([0.5, 0.6, 0.3, 0.0]), np.zeros((0, 2)), jpeg)
+                data = P.encode_frame(MsgType.IMAGE, P.encode_image(im), seq, ts)
+                self._broadcast(lambda c: data)
             self._broadcast(make)
             seq += 1
 
@@ -246,8 +279,9 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=P.DEFAULT_PORT)
     ap.add_argument("--fps", type=float, default=60.0)
     ap.add_argument("--replay", help=".fmrec file to loop instead of the synthetic face")
+    ap.add_argument("--images", action="store_true", help="also send synthetic mouth crops (tongue pipeline)")
     a = ap.parse_args()
-    phone = FakePhone(a.host, a.port, a.fps, a.replay).start()
+    phone = FakePhone(a.host, a.port, a.fps, a.replay, a.images).start()
     print(f"fake phone listening on {a.host}:{phone.port} ({'replay' if a.replay else 'synthetic'})", flush=True)
     try:
         while True:

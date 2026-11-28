@@ -33,9 +33,12 @@ class Hub:
     solver (video/depth derived channels) plugs in at solve().
     """
 
-    def __init__(self, client: FMPClient, outputs: list) -> None:
+    def __init__(self, client: FMPClient, outputs: list, tongue=None) -> None:
         self.client = client
         self.outputs = outputs
+        self.tongue = tongue           # TongueEstimator or None
+        if tongue is not None:
+            client.on_image = self.on_image
         self._ref: Optional[np.ndarray] = None   # inverse of the reference head transform
         self._names: list[str] = []
         self.last: Optional[HubFrame] = None
@@ -45,11 +48,32 @@ class Hub:
         """Use the next tracked frame as the neutral head pose."""
         self._ref = None
 
+    def on_image(self, image) -> None:
+        if image.kind == 1:
+            self.tongue.update(image.decode_bgr(), image.timestamp)
+
     def solve(self, face: FaceFrame) -> tuple[list[str], np.ndarray]:
         names = self.client.blendshape_names
         if len(names) != len(face.blend):
             names = [f"bs{i}" for i in range(len(face.blend))]
-        return names, face.blend
+        values = face.blend
+        # Extra channels from the video solvers: override a channel the phone already sends
+        # (ARKit's tongueOut), append the rest. Stale estimates (no recent image) count as zero.
+        if self.tongue is not None:
+            extra = self.tongue.channels()
+            if abs(face.timestamp - self.tongue.timestamp) > 0.5:
+                extra = {k: 0.0 for k in extra}
+            if self._extra_for != names:
+                self._extra_for = names
+                self._merged = list(names) + [k for k in extra if k not in names]
+                self._slots = [self._merged.index(k) for k in extra]
+            merged = np.zeros(len(self._merged), np.float32)
+            merged[:len(values)] = values
+            merged[self._slots] = list(extra.values())
+            return self._merged, merged
+        return names, values
+
+    _extra_for: Optional[list] = None
 
     def on_face(self, face: FaceFrame) -> None:
         if face.tracked and len(face.blend):

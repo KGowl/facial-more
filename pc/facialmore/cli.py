@@ -57,7 +57,15 @@ def cmd_hub(a) -> None:
         outputs.append(LiveLinkSender(a.livelink, a.subject))
     c = FMPClient(a.host, a.port)
     c.on_log = lambda s: print(f"[phone] {s}", flush=True)
-    Hub(c, outputs)
+    tongue = None
+    if not a.no_tongue:
+        from .tongue import TongueEstimator
+        if TongueEstimator.available():
+            tongue = TongueEstimator()
+            print(f"tongue model loaded ({tongue.device}): {tongue.metrics}", flush=True)
+        else:
+            print("no tongue model yet (run tongue-capture, then tongue-train)", flush=True)
+    Hub(c, outputs, tongue)
     c.start()
     print(f"hub: phone {a.host}:{a.port} -> " + ", ".join(
         f"{type(o).__name__} {o.addr[0]}:{o.addr[1]}" for o in outputs), flush=True)
@@ -91,7 +99,14 @@ def main(argv=None) -> None:
     hb.add_argument("--livelink", default="", help="Unreal Live Link target host[:port], e.g. 127.0.0.1")
     hb.add_argument("--subject", default="FacialMore", help="Live Link subject name")
     hb.add_argument("--seconds", type=float, default=0)
+    hb.add_argument("--no-tongue", action="store_true", help="do not run the tongue model")
     hb.set_defaults(fn=cmd_hub)
+    tc = sub.add_parser("tongue-capture", help="record labelled mouth images for the tongue model")
+    tc.add_argument("--rounds", type=int, default=2)
+    tc.set_defaults(fn=lambda a: __import__("facialmore.tongue", fromlist=["x"]).run_capture(a.host, a.port, a.rounds))
+    tt = sub.add_parser("tongue-train", help="train the tongue model from the captured sessions")
+    tt.add_argument("--epochs", type=int, default=30)
+    tt.set_defaults(fn=lambda a: __import__("facialmore.tongue", fromlist=["x"]).train(epochs=a.epochs))
     v = sub.add_parser("view", help="open the live viewer")
     v.add_argument("--screenshot", help="save a screenshot after 2 s and exit (for testing)")
     v.set_defaults(fn=cmd_view)
